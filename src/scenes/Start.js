@@ -55,9 +55,9 @@ export class Start extends Phaser.Scene {
         this.enemySpawnCooldown = 1200;
 
         // player score
-        this.score = 0;
+        this.score = this.registry.get('score') || 0;
 
-        this.scoreText = this.add.text(20, 20, 'Score: 0', {
+        this.scoreText = this.add.text(20, 20, 'Score: ' + this.score, {
             fontSize: '28px',
             color: '#ffffff',
             fontStyle: 'bold'
@@ -67,15 +67,15 @@ export class Start extends Phaser.Scene {
         this.shootCooldown = 250; // milliseconds
 
         // player health
-        this.health = 3;
+        this.health = this.registry.get('health') ?? 3;
 
-        this.healthText = this.add.text(20, 55, 'Health: 3', {
+        this.healthText = this.add.text(20, 55, 'Health: ' + this.health, {
             fontSize: '24px',
             color: '#ff6666',
             fontStyle: 'bold'
         });
 
-        this.waveText = this.add.text(20, 90, 'Wave: 1', {
+        this.waveText = this.add.text(20, 90, 'Wave: ' + (this.registry.get('wave') || 1), {
             fontSize: '24px',
             color: '#ffffff'
         });
@@ -93,8 +93,8 @@ export class Start extends Phaser.Scene {
         this.playerInvulnerability = 1000;
 
         // waves
-        this.wave = 1;
-        this.enemiesToSpawn = 5;
+        this.wave = this.registry.get('wave') || 1;
+        this.enemiesToSpawn = 5 + (this.wave - 1) * 2;
         this.enemiesSpawned = 0;
         this.waveDelay = 0;
 
@@ -112,6 +112,25 @@ export class Start extends Phaser.Scene {
         ).setOrigin(0.5);
 
         this.waveAnnouncement.setDepth(10);
+
+        this.level = this.registry.get('level') || 1;
+        this.damage = this.registry.get('damage') || 1;
+        this.bulletCount = this.registry.get('bulletCount') || 1;
+        this.registry.remove('wave');
+        this.registry.remove('score');
+        this.registry.remove('level');
+        this.registry.remove('damage');
+        this.registry.remove('bulletCount');
+        this.registry.remove('health');
+        this.shield = 0;
+        this.speedUntil = 0;
+        this.damageUntil = 0;
+        this.immuneUntil = 0;
+        this.powerups = [];
+        this.effectMessage = this.add.text(640, 65, '', {
+            fontSize: '24px', color: '#ffffff'
+        }).setOrigin(0.5).setVisible(false);
+        this.effectTimer = null;
     }
 
     update(time) {
@@ -143,10 +162,12 @@ export class Start extends Phaser.Scene {
             1280 - halfWidth
         );
 
+        this.updatePowerups(time, dt);
+
         // shoot while holding spacebar
         if (
             this.spaceKey.isDown &&
-            time - this.lastShotTime >= this.shootCooldown
+            time - this.lastShotTime >= (time < this.speedUntil ? this.shootCooldown / 2 : this.shootCooldown)
         ) {
             this.shootLaser();
             this.lastShotTime = time;
@@ -230,6 +251,10 @@ export class Start extends Phaser.Scene {
                 ) {
                     // destroy both objects
                     laser.destroy();
+                    this.lasers.splice(i, 1);
+                    enemy.health -= laser.damage;
+                    if (enemy.health > 0) break;
+                    this.spawnPowerup(enemy);
                     const explosion = this.add.image(
                         enemy.x,
                         enemy.y,
@@ -250,7 +275,6 @@ export class Start extends Phaser.Scene {
                     this.sound.play('explosion-sound', { volume: 0.5 });
 
                     // remove them from their arrays
-                    this.lasers.splice(i, 1);
                     this.enemies.splice(j, 1);
 
                     // award points
@@ -262,6 +286,7 @@ export class Start extends Phaser.Scene {
 
                     // update the score display
                     this.scoreText.setText('Score: ' + this.score);
+                    this.checkLevelUp();
 
                     break;
 
@@ -294,6 +319,11 @@ export class Start extends Phaser.Scene {
                 bullet.destroy();
                 this.enemyBullets.splice(i, 1);
 
+                if (time < this.immuneUntil) continue;
+                if (this.shield > 0) {
+                    this.shield--;
+                    continue;
+                }
                 this.health--;
                 this.healthText.setText('Health: ' + this.health);
                 this.lastPlayerHit = time;
@@ -315,21 +345,9 @@ export class Start extends Phaser.Scene {
                 if (this.health <= 0) {
                     this.gameOver = true;
 
-                    this.add.text(640, 360, 'GAME OVER', {
-                        fontSize: '64px',
-                        color: '#ff4444',
-                        fontStyle: 'bold'
-                    }).setOrigin(0.5);
-
-                    this.add.text(640, 420, 'Final Score: ' + this.score, {
-                        fontSize: '28px',
-                        color: '#ffffff'
-                    }).setOrigin(0.5);
-
-                    this.add.text(640, 480, 'Press R to Restart', {
-                        fontSize: '28px',
-                        color: '#ffffff'
-                    }).setOrigin(0.5);
+                    this.registry.set('finalScore', this.score);
+                    this.scene.start('GameOver');
+                    return;
                 }
             }
         }
@@ -337,6 +355,16 @@ export class Start extends Phaser.Scene {
             this.enemiesSpawned >= this.enemiesToSpawn &&
             this.enemies.length === 0
         ) {
+            if (this.wave % 3 === 0) {
+                this.registry.set('wave', this.wave + 1);
+                this.registry.set('score', this.score);
+                this.registry.set('level', this.level);
+                this.registry.set('damage', this.damage);
+                this.registry.set('bulletCount', this.bulletCount);
+                this.registry.set('health', this.health);
+                this.scene.start('NextLvl');
+                return;
+            }
             this.wave++;
             this.enemiesToSpawn += 2;
             this.enemiesSpawned = 0;
@@ -360,15 +388,82 @@ export class Start extends Phaser.Scene {
 
     }
 
-    shootLaser() {
-        const laser = this.add.image(
-            this.player.x,
-            this.player.y - this.player.displayHeight / 2,
-            'laser'
-        );
+    showPowerupMessage(text) {
+        this.effectMessage.setText(text).setVisible(true);
+        if (this.effectTimer) this.effectTimer.remove();
+        this.effectTimer = this.time.delayedCall(2300, () => {
+            this.effectMessage.setVisible(false);
+        });
+    }
 
-        laser.setScale(0.8);
-        this.lasers.push(laser);
+    applyPowerup(type, time) {
+        if (type === 'Shield') {
+            this.shield = 3;
+            this.showPowerupMessage('Shield: blocks 3 attacks');
+        } else if (type === 'Speed up') {
+            this.speedUntil = time + 4000;
+            this.showPowerupMessage('Speed up: faster attacks for 4 seconds');
+        } else if (type === '2x Damage') {
+            this.damageUntil = time + 4000;
+            this.showPowerupMessage('2x Damage: double damage for 4 seconds');
+        } else if (type === 'Immune') {
+            this.immuneUntil = time + 2000;
+            this.showPowerupMessage('Immune: immune to attacks for 2 seconds');
+        }
+    }
+
+    spawnPowerup(enemy) {
+        if (Math.random() >= 0.25) return;
+        const types = ['Shield', 'Speed up', '2x Damage', 'Immune'];
+        const type = Phaser.Utils.Array.GetRandom(types);
+        const powerup = this.add.text(enemy.x, enemy.y, type, {
+            fontSize: '20px', color: '#ffff00'
+        }).setOrigin(0.5);
+        powerup.powerup_type = type;
+        this.powerups.push(powerup);
+    }
+
+    updatePowerups(time, dt) {
+        for (let i = this.powerups.length - 1; i >= 0; i--) {
+            const powerup = this.powerups[i];
+            powerup.y += 140 * dt;
+            if (Phaser.Geom.Intersects.RectangleToRectangle(
+                powerup.getBounds(), this.player.getBounds()
+            )) {
+                this.applyPowerup(powerup.powerup_type, time);
+                powerup.destroy();
+                this.powerups.splice(i, 1);
+            } else if (powerup.y > 760) {
+                powerup.destroy();
+                this.powerups.splice(i, 1);
+            }
+        }
+    }
+
+    checkLevelUp() {
+        while (this.score >= this.level * 50) {
+            this.level++;
+            if (this.level % 2 === 0) {
+                this.damage++;
+                this.showPowerupMessage('Level up: Damage +1');
+            } else {
+                this.bulletCount++;
+                this.showPowerupMessage('Level up: Bullet +1');
+            }
+        }
+    }
+
+    shootLaser() {
+        for (let i = 0; i < this.bulletCount; i++) {
+            const laser = this.add.image(
+                this.player.x + (i - (this.bulletCount - 1) / 2) * 24,
+                this.player.y - this.player.displayHeight / 2,
+                'laser'
+            );
+            laser.damage = this.damage * (this.time.now < this.damageUntil ? 2 : 1);
+            laser.setScale(0.8);
+            this.lasers.push(laser);
+        }
     }
 
     spawnEnemy() {
@@ -385,6 +480,7 @@ export class Start extends Phaser.Scene {
 
         enemy.setScale(0.7);
         enemy.type = type;
+        enemy.health = isFast ? 2 : 1;
         enemy.speed = isFast ? 180 : 100;
 
         enemy.nextShot = this.time.now + Phaser.Math.Between(800, 1800);

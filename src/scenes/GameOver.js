@@ -1,5 +1,4 @@
 import { GAME_WIDTH, GAME_HEIGHT } from '../main.js';
-
 export class GameOver extends Phaser.Scene {
     constructor() {
         super('GameOver');

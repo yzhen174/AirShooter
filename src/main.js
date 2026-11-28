@@ -1,4 +1,6 @@
 import { Start } from './scenes/Start.js';
+import { GameOver } from './scenes/GameOver.js';
+import { NextLvl } from './scenes/nextlvl.js';
 
 const config = {
     type: Phaser.AUTO,
@@ -10,7 +12,7 @@ const config = {
     backgroundColor: '#000000',
     pixelArt: false,
     scene: [
-        Start
+        Start, GameOver, NextLvl
     ],
     scale: {
         mode: Phaser.Scale.FIT,
