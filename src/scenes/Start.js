@@ -6,7 +6,7 @@ export class Start extends Phaser.Scene {
 
     preload() {
         this.load.image('background', 'assets/bg.png');
-        this.load.image('space-bg', 'assets/space-bg.png');
+        this.load.image('space-bg', 'assets/space.png');
         this.load.image('player', 'assets/player.png');
         this.load.image('laser', 'assets/laser.png');
         this.load.image('enemy', 'assets/enemy.png');
@@ -18,11 +18,18 @@ export class Start extends Phaser.Scene {
     }
 
     create() {
-        this.gameOver = false;
+        this.gameOver= false;
+        this.inGame = false;
+
+        if (this.registry.get('showMainMenu') !== false) {
+            this.showMainMenu();
+            return;
+        }
+
+        this.inGame = true;
 
         // background
-        this.add.image(640, 360, 'space-bg')
-            .setDisplaySize(1280, 720);
+        this.add.image(640, 360, 'space-bg').setDisplaySize(1280, 720);
 
         // player
         this.player = this.add.image(640, 620, 'player')
@@ -131,9 +138,48 @@ export class Start extends Phaser.Scene {
             fontSize: '24px', color: '#ffffff'
         }).setOrigin(0.5).setVisible(false);
         this.effectTimer = null;
+
+        
     }
+    addButton(y, label, callback) {
+            const button = this.add.rectangle(
+        640, y, 768, 120, 0xffffff, 0)
+        .setStrokeStyle(2, 0xffffff)
+        .setInteractive({useHandCursor: true});
+
+        this.add.text(640, y, label, {
+        fontFamily: 'Arial, sans-serif',
+        fontStyle: 'bold',
+        fontSize: '60px',
+        color: '#ffffff'
+        }).setOrigin(0.5);
+
+        button.on('pointerdown', callback);
+        button.on('pointerover', () => button.setFillStyle(0xffffff, 0.15));
+        button.on('pointerout', () => button.setFillStyle(0xffffff, 0));
+        }
+    showMainMenu() {
+    this.inGame = false;
+    this.children.removeAll(true);
+
+    this.add.image(640, 360, 'space-bg')
+        .setDisplaySize(1280, 720);
+
+    this.add.text(640, 150, 'AIR SHOOTER', {
+        fontFamily: 'Arial, sans-serif',
+        fontStyle: 'bold',
+        fontSize: '78px',
+        color: '#ffffff'
+    }).setOrigin(0.5);
+
+    this.addButton(390, 'START GAME', () => {
+        this.registry.set('showMainMenu', false);
+        this.scene.restart();
+    });
+}
 
     update(time) {
+        if (!this.inGame) return;
         if (this.gameOver) {
             if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
                 this.scene.restart();
@@ -152,7 +198,6 @@ export class Start extends Phaser.Scene {
         if (this.cursors.right.isDown || this.keys.D.isDown) {
             this.player.x += this.playerSpeed * dt;
         }
-
         // keep player inside the screen
         const halfWidth = this.player.displayWidth / 2;
 

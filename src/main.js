@@ -2,6 +2,9 @@ import { Start } from './scenes/Start.js';
 import { GameOver } from './scenes/GameOver.js';
 import { NextLvl } from './scenes/nextlvl.js';
 
+export const GAME_WIDTH = 1280;
+export const GAME_HEIGHT = 720;
+
 const config = {
     type: Phaser.AUTO,
     title: 'CMPM 120 Project Skeleton',
