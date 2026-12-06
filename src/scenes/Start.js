@@ -484,9 +484,9 @@ export class Start extends Phaser.Scene {
             }
         }
     }
-
+    threshold(level) {const n = level; return (n*(n+1)*(2*n+1)/6)*10;}
     checkLevelUp() {
-        while (this.score >= this.level * 50) {
+        while (this.score >= this.threshold(this.level)) {
             this.level++;
             if (this.level % 2 === 0) {
                 this.damage++;
