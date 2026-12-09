@@ -1,10 +1,23 @@
 import { LEVELS, ENEMY_TYPES } from '../levels.js';
 import { Effects } from '../effects.js';
+import { addButton } from '../ui.js';
+import { TRADER_OFFERS, TRADER_TIERS } from '../trader.js';
 
-const MAX_HEALTH = 3;
+const STARTING_HEALTH = 3;
+const MAX_HEARTS = 5;        // Reinforced Hull can raise max health up to this
+const MAX_SHIELD = 3;
+const BASE_PLAYER_SPEED = 400;
+const BASE_SHOOT_COOLDOWN = 250; // ms between shots
+const AUTO_SHIELD_INTERVAL = 10000; // ms between Auto-Shield charges
+
+// highest point the player can fly up to (keeps them out of the Tankers' hover zone)
+const PLAYER_MIN_Y = 380;
 
 // registry keys that carry a run's progress from one level to the next
-const RUN_KEYS = ['stage', 'wave', 'score', 'playerLevel', 'damage', 'bulletCount', 'health'];
+const RUN_KEYS = [
+    'stage', 'wave', 'score', 'playerLevel', 'damage', 'bulletCount', 'health',
+    'maxHealth', 'moveSpeedMult', 'fireRateMult', 'perks'
+];
 
 // radius of the visible circle around the player on darkness levels
 const LIGHT_RADIUS = 220;
@@ -26,6 +39,7 @@ export class Start extends Phaser.Scene {
         this.load.image('enemy-armorer', 'assets/enemy-armorer.png');
         this.load.image('enemy-laser', 'assets/enemy-laser.png');
         this.load.image('explosion', 'assets/explosion.png');
+        this.load.image('npc-ship', 'assets/npc-ship.png');
         this.load.audio('shoot', 'assets/shoot.ogg');
         this.load.audio('explosion-sound', 'assets/explosion.ogg');
         this.load.audio('lose-health', 'assets/lose-health.ogg');
@@ -49,6 +63,21 @@ export class Start extends Phaser.Scene {
         // which level we're on (1-based) and its settings from levels.js
         this.stage = this.registry.get('stage') || 1;
         this.levelConfig = LEVELS[this.stage - 1];
+
+        // progress carried over from the previous level (defaults for a new run)
+        const registry = this.registry;
+        this.wave = registry.get('wave') || 1;
+        this.score = registry.get('score') || 0;
+        // player's XP level (separate from this.stage, which is the map)
+        this.playerLevel = registry.get('playerLevel') || 1;
+        this.damage = registry.get('damage') || 1;
+        this.bulletCount = registry.get('bulletCount') || 1;
+        this.maxHealth = registry.get('maxHealth') || STARTING_HEALTH;
+        this.health = registry.get('health') ?? this.maxHealth;
+        this.moveSpeedMult = registry.get('moveSpeedMult') || 1;
+        this.fireRateMult = registry.get('fireRateMult') || 1;
+        this.perks = registry.get('perks') || []; // unique Trader upgrades owned
+        RUN_KEYS.forEach(key => registry.remove(key));
 
         // background
         const bg = this.levelConfig.background;
@@ -75,15 +104,16 @@ export class Start extends Phaser.Scene {
 
         // keyboard input
         this.cursors = this.input.keyboard.createCursorKeys();
-        this.keys = this.input.keyboard.addKeys('A,D');
+        this.keys = this.input.keyboard.addKeys('W,A,S,D');
 
         // play settings
-        this.playerSpeed = 400;
-        this.last_time = 0;
+        this.playerSpeed = BASE_PLAYER_SPEED * this.moveSpeedMult;
+        // time of the previous frame; null until the first update so the
+        // first frame doesn't get a huge time step
+        this.last_time = null;
 
         // lasers fired by the player
         this.lasers = [];
-        this.sound.play('shoot', { volume: 0.3 });
         this.laserSpeed = 600;
 
         // spacebar shooting
@@ -94,13 +124,8 @@ export class Start extends Phaser.Scene {
         // enemy
         this.enemies = [];
 
-        // enemy spawning settings
-        this.lastEnemySpawn = 0;
-        this.nextEnemySpawn = 1000;
+        // enemy spawning settings (first spawn is set after the level banner below)
         this.enemySpawnCooldown = 1200;
-
-        // player score
-        this.score = this.registry.get('score') || 0;
 
         this.scoreText = this.add.text(20, 20, 'Score: ' + this.score, {
             fontSize: '28px',
@@ -116,21 +141,14 @@ export class Start extends Phaser.Scene {
         }).setOrigin(1, 0).setDepth(10);
 
         this.lastShotTime = 0;
-        this.shootCooldown = 250; // milliseconds
+        this.shootCooldown = BASE_SHOOT_COOLDOWN / this.fireRateMult;
 
-        // player health
-        this.health = this.registry.get('health') ?? MAX_HEALTH;
-
-        // one heart icon per point of health; lost hearts are greyed out
+        // one heart icon per point of max health; lost hearts are greyed out
         this.hearts = [];
-        for (let i = 0; i < MAX_HEALTH; i++) {
-            const heart = this.add.image(36 + i * 40, 72, 'heart').setDepth(10);
-            this.hearts.push(heart);
-        }
-        this.updateHearts();
+        this.rebuildHearts();
 
         this.waveText = this.add.text(20, 98,
-            'Wave: ' + (this.registry.get('wave') || 1) + ' / ' + this.levelConfig.waves, {
+            'Wave: ' + this.wave + ' / ' + this.levelConfig.waves, {
             fontSize: '24px',
             color: '#ffffff'
         }).setDepth(10);
@@ -139,24 +157,13 @@ export class Start extends Phaser.Scene {
         this.enemyBullets = [];
         this.enemyBulletSpeed = 280;
 
-        // enemy shooting timer
-        this.lastEnemyShot = 0;
-        this.enemyShootCooldown = 1000;
-
         // temporary protection after being hit
         this.lastPlayerHit = -1000;
         this.playerInvulnerability = 1000;
 
         // waves
-        this.wave = this.registry.get('wave') || 1;
         this.enemiesToSpawn = 5 + (this.wave - 1) * 2;
         this.enemiesSpawned = 0;
-        this.waveDelay = 0;
-
-        // restart
-        this.restartKey = this.input.keyboard.addKey(
-            Phaser.Input.Keyboard.KeyCodes.R
-        );
 
         this.waveAnnouncement = this.add.text(
             640, 300, '', {
@@ -179,17 +186,21 @@ export class Start extends Phaser.Scene {
             duration: 1500,
             delay: 1500
         });
-        this.nextEnemySpawn = this.time.now + 2500;
 
-        // player's XP level (separate from this.stage, which is the map)
-        this.playerLevel = this.registry.get('playerLevel') || 1;
-        this.damage = this.registry.get('damage') || 1;
-        this.bulletCount = this.registry.get('bulletCount') || 1;
-        RUN_KEYS.forEach(key => this.registry.remove(key));
+        // the Trader may visit before the first wave; otherwise start spawning
+        // once the level banner has had time to show
+        const traderVisit = this.getTraderVisit(this.wave);
+        if (traderVisit) {
+            this.nextEnemySpawn = Infinity;
+            this.time.delayedCall(1800, () => this.openTrader(traderVisit));
+        } else {
+            this.nextEnemySpawn = this.now() + 2500;
+        }
 
         if (this.levelConfig.hazard === 'darkness') {
             this.createDarkness();
         }
+        this.nextAutoShield = this.now() + AUTO_SHIELD_INTERVAL;
         this.shield = 0;
         this.speedUntil = 0;
         this.damageUntil = 0;
@@ -199,78 +210,74 @@ export class Start extends Phaser.Scene {
             fontSize: '24px', color: '#ffffff'
         }).setOrigin(0.5).setVisible(false).setDepth(10);
         this.effectTimer = null;
-
-        
     }
-    addButton(y, label, callback) {
-            const button = this.add.rectangle(
-        640, y, 768, 120, 0xffffff, 0)
-        .setStrokeStyle(2, 0xffffff)
-        .setInteractive({useHandCursor: true});
 
-        this.add.text(640, y, label, {
-        fontFamily: 'Arial, sans-serif',
-        fontStyle: 'bold',
-        fontSize: '60px',
-        color: '#ffffff'
+    showMainMenu() {
+        this.inGame = false;
+        this.children.removeAll(true);
+
+        this.add.image(640, 360, 'space-bg')
+            .setDisplaySize(1280, 720);
+
+        this.add.text(640, 150, 'AIR SHOOTER', {
+            fontFamily: 'Arial, sans-serif',
+            fontStyle: 'bold',
+            fontSize: '78px',
+            color: '#ffffff'
         }).setOrigin(0.5);
 
-        button.on('pointerdown', callback);
-        button.on('pointerover', () => button.setFillStyle(0xffffff, 0.15));
-        button.on('pointerout', () => button.setFillStyle(0xffffff, 0));
-        }
-    showMainMenu() {
-    this.inGame = false;
-    this.children.removeAll(true);
+        addButton(this, 640, 360, 'START GAME', () => {
+            // a new game always starts fresh from level 1
+            RUN_KEYS.forEach(key => this.registry.remove(key));
+            this.registry.set('showMainMenu', false);
+            this.scene.restart();
+        });
 
-    this.add.image(640, 360, 'space-bg')
-        .setDisplaySize(1280, 720);
-
-    this.add.text(640, 150, 'AIR SHOOTER', {
-        fontFamily: 'Arial, sans-serif',
-        fontStyle: 'bold',
-        fontSize: '78px',
-        color: '#ffffff'
-    }).setOrigin(0.5);
-
-    this.addButton(390, 'START GAME', () => {
-        // a new game always starts fresh from level 1
-        RUN_KEYS.forEach(key => this.registry.remove(key));
-        this.registry.set('showMainMenu', false);
-        this.scene.restart();
-    });
-}
+        addButton(this, 640, 520, 'HOW TO PLAY', () => {
+            this.scene.start('HowToPlay');
+        });
+    }
 
     update(time) {
         if (!this.inGame) return;
-        if (this.gameOver) {
-            if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
-                this.scene.restart();
-            }
-            return;
-        }
+        // the player has been destroyed; wait for the Game Over screen
+        if (this.gameOver) return;
 
-        let dt = (time - this.last_time) / 1000;
+        // seconds since the last frame, capped so a lag spike or switching
+        // browser tabs can't make everything jump forward at once
+        const dt = this.last_time === null ? 0 : Math.min((time - this.last_time) / 1000, 0.05);
         this.last_time = time;
 
-        // player left and right
+        // player movement: WASD or arrow keys
         if (this.cursors.left.isDown || this.keys.A.isDown) {
             this.player.x -= this.playerSpeed * dt;
         }
-
         if (this.cursors.right.isDown || this.keys.D.isDown) {
             this.player.x += this.playerSpeed * dt;
         }
-        // keep player inside the screen
-        const halfWidth = this.player.displayWidth / 2;
+        if (this.cursors.up.isDown || this.keys.W.isDown) {
+            this.player.y -= this.playerSpeed * dt;
+        }
+        if (this.cursors.down.isDown || this.keys.S.isDown) {
+            this.player.y += this.playerSpeed * dt;
+        }
 
-        this.player.x = Phaser.Math.Clamp(
-            this.player.x,
-            halfWidth,
-            1280 - halfWidth
-        );
+        // keep the player on screen, and in the lower part so enemies have room
+        const halfWidth = this.player.displayWidth / 2;
+        const halfHeight = this.player.displayHeight / 2;
+        this.player.x = Phaser.Math.Clamp(this.player.x, halfWidth, 1280 - halfWidth);
+        this.player.y = Phaser.Math.Clamp(this.player.y, PLAYER_MIN_Y, 720 - halfHeight);
 
         this.updatePowerups(time, dt);
+
+        // Auto-Shield (Trader perk): regain a shield charge every few seconds
+        if (this.hasPerk('autoShield') && time >= this.nextAutoShield) {
+            if (this.shield < MAX_SHIELD) {
+                this.shield++;
+                this.fx.shieldBlock(this.player);
+            }
+            this.nextAutoShield = time + AUTO_SHIELD_INTERVAL;
+        }
 
         // power-up visuals: shield bubble follows the player,
         // and the ship glows gold while Immune is active
@@ -302,9 +309,13 @@ export class Start extends Phaser.Scene {
         for (let i = this.lasers.length - 1; i >= 0; i--) {
             const laser = this.lasers[i];
 
+            if (this.hasPerk('homing')) {
+                this.steerLaser(laser, dt);
+            }
+            laser.x += laser.vx * dt;
             laser.y -= this.laserSpeed * dt;
 
-            if (laser.y < -laser.displayHeight) {
+            if (laser.y < -laser.displayHeight || laser.x < -50 || laser.x > 1330) {
                 laser.destroy();
                 this.lasers.splice(i, 1);
             }
@@ -317,7 +328,7 @@ export class Start extends Phaser.Scene {
         ) {
             this.spawnEnemy();
             this.enemiesSpawned++;
-            this.nextEnemySpawn = time + 1200;
+            this.nextEnemySpawn = time + this.enemySpawnCooldown;
         }
 
         // move enemies
@@ -346,72 +357,44 @@ export class Start extends Phaser.Scene {
             if (enemy.y > 760) {
                 this.destroyEnemy(enemy);
                 this.enemies.splice(i, 1);
+                continue;
+            }
+
+            // crashing into an enemy destroys it (no points) and hurts the player
+            if (Phaser.Geom.Intersects.RectangleToRectangle(
+                enemy.getBounds(), this.getPlayerHitbox()
+            )) {
+                this.explodeEnemy(enemy);
+                this.enemies.splice(i, 1);
+                if (this.damagePlayer(time)) return;
             }
         }
 
 
         // check collisions between lasers and enemies
+        const piercing = this.hasPerk('piercing');
         for (let i = this.lasers.length - 1; i >= 0; i--) {
             const laser = this.lasers[i];
 
             for (let j = this.enemies.length - 1; j >= 0; j--) {
                 const enemy = this.enemies[j];
 
-                // check whether the laser overlaps the enemy
-                if (
-                    Phaser.Geom.Intersects.RectangleToRectangle(
-                        laser.getBounds(),
-                        enemy.getBounds()
-                    )
-                ) {
-                    // destroy both objects
+                // a piercing laser hits each enemy only once
+                if (laser.hitEnemies.has(enemy)) continue;
+                if (!Phaser.Geom.Intersects.RectangleToRectangle(
+                    laser.getBounds(), enemy.getBounds()
+                )) continue;
+
+                laser.hitEnemies.add(enemy);
+                if (this.laserHitEnemy(laser, enemy)) {
+                    this.enemies.splice(j, 1);
+                }
+
+                // normal lasers stop at the first enemy they hit
+                if (!piercing) {
                     laser.destroy();
                     this.lasers.splice(i, 1);
-
-                    // armored enemies lose armor instead of health
-                    if (enemy.armor > 0) {
-                        this.hitArmor(enemy);
-                        break;
-                    }
-
-                    enemy.health -= laser.damage;
-                    if (enemy.health > 0) {
-                        this.fx.enemyHit(enemy, laser.damage);
-                        break;
-                    }
-                    this.fx.enemyKilled(enemy, enemy.points);
-                    this.spawnPowerup(enemy);
-                    const explosion = this.add.image(
-                        enemy.x,
-                        enemy.y,
-                        'explosion'
-                    );
-
-                    explosion.setScale(0.5);
-                    explosion.setDepth(5);
-
-                    this.tweens.add({
-                        targets: explosion,
-                        scale: 1,
-                        alpha: 0,
-                        duration: 300,
-                        onComplete: () => explosion.destroy()
-                    });
-                    this.destroyEnemy(enemy);
-                    this.sound.play('explosion-sound', { volume: 0.5 });
-
-                    // remove them from their arrays
-                    this.enemies.splice(j, 1);
-
-                    // award points
-                    this.score += enemy.points;
-
-                    // update the score display
-                    this.scoreText.setText('Score: ' + this.score);
-                    this.checkLevelUp();
-
                     break;
-
                 }
             }
         }
@@ -431,50 +414,18 @@ export class Start extends Phaser.Scene {
                 continue;
             }
 
-            // damage the player if hit, with temporary invulnerability
+            // damage the player if hit; during the brief invulnerability
+            // after a hit, bullets pass through
             if (
-                time - this.lastPlayerHit >= this.playerInvulnerability &&
+                !this.isPlayerInvulnerable(time) &&
                 Phaser.Geom.Intersects.RectangleToRectangle(
                     bullet.getBounds(),
-                    this.player.getBounds()
+                    this.getPlayerHitbox()
                 )
             ) {
                 bullet.destroy();
                 this.enemyBullets.splice(i, 1);
-
-                if (time < this.immuneUntil) continue;
-                if (this.shield > 0) {
-                    this.shield--;
-                    this.fx.shieldBlock(this.player);
-                    continue;
-                }
-                this.health--;
-                this.updateHearts(true);
-                this.sound.play('lose-health', { volume: 0.6 });
-                this.fx.playerHurt();
-                this.lastPlayerHit = time;
-                this.tweens.killTweensOf(this.player);
-
-                this.player.setAlpha(1);
-
-                this.tweens.add({
-                    targets: this.player,
-                    alpha: 0.3,
-                    duration: 150,
-                    yoyo: true,
-                    repeat: 3,
-                    onComplete: () => {
-                        this.player.setAlpha(1);
-                    }
-                });
-
-                if (this.health <= 0) {
-                    this.gameOver = true;
-
-                    this.registry.set('finalScore', this.score);
-                    this.scene.start('GameOver');
-                    return;
-                }
+                if (this.damagePlayer(time)) return;
             }
         }
         if (
@@ -488,33 +439,96 @@ export class Start extends Phaser.Scene {
             this.wave++;
             this.enemiesToSpawn += 2;
             this.enemiesSpawned = 0;
-
             this.waveText.setText('Wave: ' + this.wave + ' / ' + this.levelConfig.waves);
 
-            // warn the player when new enemy types start appearing this wave
-            const startWaves = this.levelConfig.enemyStartWave || {};
-            const newEnemies = Object.keys(startWaves)
-                .filter(type => startWaves[type] === this.wave)
-                .map(type => ENEMY_TYPES[type].name.toUpperCase());
-            let announcement = 'WAVE ' + this.wave;
-            if (newEnemies.length > 0) {
-                announcement += '\nNEW ENEMIES: ' + newEnemies.join(', ');
+            // the Trader may visit before this wave starts
+            const traderVisit = this.getTraderVisit(this.wave);
+            if (traderVisit) {
+                this.nextEnemySpawn = Infinity;
+                this.openTrader(traderVisit);
+                return;
             }
-            this.waveAnnouncement.setText(announcement);
-            this.waveAnnouncement.setAlpha(1);
+            this.announceWave(time);
+        }
+    }
 
-            this.tweens.killTweensOf(this.waveAnnouncement);
-
-            this.tweens.add({
-                targets: this.waveAnnouncement,
-                alpha: 0,
-                duration: 1500,
-                delay: 500
-            });
-
-            this.nextEnemySpawn = time + 2000;
+    // show the "WAVE N" banner and start spawning shortly after
+    announceWave(time) {
+        // warn the player when new enemy types start appearing this wave
+        const startWaves = this.levelConfig.enemyStartWave || {};
+        const newEnemies = Object.keys(startWaves)
+            .filter(type => startWaves[type] === this.wave)
+            .map(type => ENEMY_TYPES[type].name.toUpperCase());
+        let announcement = 'WAVE ' + this.wave;
+        if (newEnemies.length > 0) {
+            announcement += '\nNEW ENEMIES: ' + newEnemies.join(', ');
         }
 
+        this.waveAnnouncement.setText(announcement);
+        this.waveAnnouncement.setAlpha(1);
+        this.tweens.killTweensOf(this.waveAnnouncement);
+        this.tweens.add({
+            targets: this.waveAnnouncement,
+            alpha: 0,
+            duration: 1500,
+            delay: 500
+        });
+
+        this.nextEnemySpawn = time + 2000;
+    }
+
+    // a laser touched an enemy: damage it (or its armor).
+    // Returns true if the enemy was destroyed.
+    laserHitEnemy(laser, enemy) {
+        // armored enemies lose armor instead of health
+        if (enemy.armor > 0) {
+            this.hitArmor(enemy);
+            return false;
+        }
+
+        enemy.health -= laser.damage;
+        if (enemy.health > 0) {
+            this.fx.enemyHit(enemy, laser.damage);
+            return false;
+        }
+
+        this.fx.enemyKilled(enemy, enemy.points);
+        this.spawnPowerup(enemy);
+        this.explodeEnemy(enemy);
+
+        this.score += enemy.points;
+        this.scoreText.setText('Score: ' + this.score);
+        this.checkLevelUp();
+        return true;
+    }
+
+    // Homing Lasers (Trader perk): bend a laser toward the closest enemy above it
+    steerLaser(laser, dt) {
+        let target = null;
+        let closest = Infinity;
+        for (const enemy of this.enemies) {
+            if (enemy.y >= laser.y) continue;
+            const distance = Phaser.Math.Distance.Between(laser.x, laser.y, enemy.x, enemy.y);
+            if (distance < closest) {
+                closest = distance;
+                target = enemy;
+            }
+        }
+
+        const targetVx = target ? Phaser.Math.Clamp((target.x - laser.x) * 4, -400, 400) : 0;
+        laser.vx += (targetVx - laser.vx) * Math.min(1, 6 * dt);
+        // tilt the sprite in the direction it's moving
+        laser.setRotation(Math.atan2(laser.vx, this.laserSpeed));
+    }
+
+    // (re)create one heart icon per point of max health
+    rebuildHearts() {
+        this.hearts.forEach(heart => heart.destroy());
+        this.hearts = [];
+        for (let i = 0; i < this.maxHealth; i++) {
+            this.hearts.push(this.add.image(36 + i * 40, 72, 'heart').setDepth(10));
+        }
+        this.updateHearts();
     }
 
     // show filled hearts for remaining health and faded ones for lost health;
@@ -544,7 +558,7 @@ export class Start extends Phaser.Scene {
 
     applyPowerup(type, time) {
         if (type === 'Shield') {
-            this.shield = 3;
+            this.shield = MAX_SHIELD;
             this.showPowerupMessage('Shield: blocks 3 attacks');
         } else if (type === 'Speed up') {
             this.speedUntil = time + 4000;
@@ -608,8 +622,13 @@ export class Start extends Phaser.Scene {
                 this.player.y - this.player.displayHeight / 2,
                 'laser'
             );
-            laser.damage = this.damage * (this.time.now < this.damageUntil ? 2 : 1);
+            laser.damage = this.damage * (this.now() < this.damageUntil ? 2 : 1);
+            laser.vx = 0; // sideways speed, used by Homing Lasers
+            laser.hitEnemies = new Set(); // enemies already hit, for Piercing Lasers
             laser.setScale(0.8);
+            // Trader perks change the laser color so they're easy to notice
+            if (this.hasPerk('piercing')) laser.setTint(0xd9a3ff);
+            else if (this.hasPerk('homing')) laser.setTint(0x7dffd4);
             this.lasers.push(laser);
         }
     }
@@ -665,7 +684,7 @@ export class Start extends Phaser.Scene {
                 .setDepth(9);
         }
 
-        enemy.nextShot = this.time.now + Phaser.Math.Between(800, 1800);
+        enemy.nextShot = this.now() + Phaser.Math.Between(800, 1800);
         this.enemies.push(enemy);
     }
 
@@ -753,6 +772,97 @@ export class Start extends Phaser.Scene {
         enemy.destroy();
     }
 
+    // destroy an enemy with an explosion and sound
+    explodeEnemy(enemy) {
+        const explosion = this.add.image(enemy.x, enemy.y, 'explosion')
+            .setScale(0.5)
+            .setDepth(5);
+
+        this.tweens.add({
+            targets: explosion,
+            scale: 1,
+            alpha: 0,
+            duration: 300,
+            onComplete: () => explosion.destroy()
+        });
+
+        this.sound.play('explosion-sound', { volume: 0.5 });
+        this.destroyEnemy(enemy);
+    }
+
+    // the area that counts as the player being hit: a bit smaller than the
+    // sprite so shots that only clip the wing tips miss
+    getPlayerHitbox() {
+        const bounds = this.player.getBounds();
+        return Phaser.Geom.Rectangle.Inflate(bounds, -bounds.width * 0.15, -bounds.height * 0.15);
+    }
+
+    // true during the short grace period after taking damage
+    isPlayerInvulnerable(time) {
+        return time - this.lastPlayerHit < this.playerInvulnerability;
+    }
+
+    // something hit the player. Power-ups may block it; otherwise lose a heart.
+    // Returns true if this killed the player.
+    damagePlayer(time) {
+        if (this.isPlayerInvulnerable(time)) return false;
+        if (time < this.immuneUntil) return false;
+        if (this.shield > 0) {
+            this.shield--;
+            this.fx.shieldBlock(this.player);
+            return false;
+        }
+
+        this.health--;
+        this.updateHearts(true);
+        this.sound.play('lose-health', { volume: 0.6 });
+        this.fx.playerHurt();
+        this.lastPlayerHit = time;
+
+        // blink while invulnerable
+        this.tweens.killTweensOf(this.player);
+        this.player.setAlpha(1);
+        this.tweens.add({
+            targets: this.player,
+            alpha: 0.3,
+            duration: 150,
+            yoyo: true,
+            repeat: 3,
+            onComplete: () => this.player.setAlpha(1)
+        });
+
+        if (this.health <= 0) {
+            this.playerDeath();
+            return true;
+        }
+        return false;
+    }
+
+    // blow up the player's ship, then show the Game Over screen
+    playerDeath() {
+        this.gameOver = true;
+        this.registry.set('finalScore', this.score);
+
+        this.tweens.killTweensOf(this.player);
+        this.player.setVisible(false);
+        this.shieldRing.setVisible(false);
+
+        const explosion = this.add.image(this.player.x, this.player.y, 'explosion')
+            .setScale(1)
+            .setDepth(9);
+        this.tweens.add({
+            targets: explosion,
+            scale: 3,
+            alpha: 0,
+            duration: 700,
+            onComplete: () => explosion.destroy()
+        });
+        this.fx.sparks.explode(40, this.player.x, this.player.y);
+        this.sound.play('explosion-sound', { volume: 0.8 });
+
+        this.time.delayedCall(1200, () => this.scene.start('GameOver'));
+    }
+
     // called when the last wave of a level is cleared
     completeLevel() {
         const isLastLevel = this.stage >= LEVELS.length;
@@ -771,7 +881,100 @@ export class Start extends Phaser.Scene {
         this.registry.set('damage', this.damage);
         this.registry.set('bulletCount', this.bulletCount);
         this.registry.set('health', this.health);
+        this.registry.set('maxHealth', this.maxHealth);
+        this.registry.set('moveSpeedMult', this.moveSpeedMult);
+        this.registry.set('fireRateMult', this.fireRateMult);
+        this.registry.set('perks', this.perks);
         this.scene.start('NextLvl');
+    }
+
+    // current game time in ms. Same clock as update()'s `time`; the scene's
+    // own this.time.now can be out of date right after a restart
+    now() {
+        return this.game.loop.time;
+    }
+
+    hasPerk(id) {
+        return this.perks.includes(id);
+    }
+
+    // --- Trader NPC ---
+
+    // the Trader visit (from levels.js) that happens before this wave, if any
+    getTraderVisit(wave) {
+        return (this.levelConfig.traderVisits || []).find(visit => visit.beforeWave === wave);
+    }
+
+    // pause the game and show the Trader's offers on top of it
+    openTrader(visit) {
+        this.scene.launch('Trader', {
+            offers: this.drawTraderOffers(visit),
+            minScore: visit.minScore,
+            score: this.score,
+            onPick: offer => this.applyTraderOffer(offer)
+        });
+        this.scene.pause();
+    }
+
+    // one random offer from each tier this visit sells,
+    // skipping offers that would be useless
+    drawTraderOffers(visit) {
+        return Object.keys(TRADER_TIERS)
+            .filter(tier => visit.minScore[tier] !== undefined)
+            .map(tier => {
+                const options = TRADER_OFFERS.filter(
+                    offer => offer.tier === tier && this.isTraderOfferAvailable(offer)
+                );
+                return Phaser.Utils.Array.GetRandom(options);
+            })
+            .filter(offer => offer !== undefined && offer !== null);
+    }
+
+    isTraderOfferAvailable(offer) {
+        if (offer.unique && this.hasPerk(offer.id)) return false;
+        if (offer.id === 'repair') return this.health < this.maxHealth;
+        if (offer.id === 'hull') return this.maxHealth < MAX_HEARTS;
+        return true;
+    }
+
+    // called by the Trader scene after the player picks a card,
+    // or with null if they left without taking anything
+    applyTraderOffer(offer) {
+        if (!offer) {
+            this.announceWave(this.now());
+            return;
+        }
+
+        if (offer.id === 'shield') {
+            this.shield = MAX_SHIELD;
+        } else if (offer.id === 'repair') {
+            this.health = Math.min(this.health + 1, this.maxHealth);
+            this.updateHearts();
+        } else if (offer.id === 'thrusters') {
+            this.moveSpeedMult *= 1.2;
+            this.playerSpeed = BASE_PLAYER_SPEED * this.moveSpeedMult;
+        } else if (offer.id === 'rapidFire') {
+            this.fireRateMult *= 1.25;
+            this.shootCooldown = BASE_SHOOT_COOLDOWN / this.fireRateMult;
+        } else if (offer.id === 'hull') {
+            this.maxHealth++;
+            this.health++;
+            this.rebuildHearts();
+        } else if (offer.unique) {
+            // Piercing Lasers, Homing Lasers, Auto-Shield
+            this.perks.push(offer.id);
+            if (offer.id === 'autoShield') {
+                this.nextAutoShield = this.now() + AUTO_SHIELD_INTERVAL;
+            }
+        }
+
+        const tier = TRADER_TIERS[offer.tier];
+        this.sound.play('level-up', { volume: 0.5 });
+        this.fx.ring(this.player.x, this.player.y, tier.color, 40, 3, 500);
+        this.showPowerupMessage(offer.name + ': ' + offer.description);
+
+        // back to the action
+        this.announceWave(this.now());
     }
 
     // darkness hazard: a black layer over the level with a soft

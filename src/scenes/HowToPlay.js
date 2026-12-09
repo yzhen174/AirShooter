@@ -34,10 +34,12 @@ export class HowToPlay extends Phaser.Scene {
             'cost a heart. Lose all 3 and it\'s game over.\n' +
             'Level 2 is dark: you only see near your ship.', BODY_STYLE);
 
-        this.add.text(left, 440, 'LEVELING UP', HEADER_STYLE);
-        this.add.text(left, 480,
+        this.add.text(left, 420, 'UPGRADES', HEADER_STYLE);
+        this.add.text(left, 460,
             'Points earn XP. Each level-up alternates\n' +
-            'between +1 Damage and +1 Bullet.', BODY_STYLE);
+            'between +1 Damage and +1 Bullet.\n' +
+            'A Trader visits twice: pick 1 free upgrade.\n' +
+            'His upgrades need a high enough score.', BODY_STYLE);
 
         // right column: enemies (with their sprites) and power-ups
         const right = 680;
@@ -64,8 +66,8 @@ export class HowToPlay extends Phaser.Scene {
             '  2x Damage: double damage for 4s\n' +
             '  Immune: can\'t be hurt for 2s', BODY_STYLE);
 
-        addButton(this, GAME_WIDTH / 2, 650, 'BACK', () => this.backToMenu(),
-            { width: 360, height: 80, fontSize: 44 });
+        addButton(this, GAME_WIDTH / 2, 665, 'BACK', () => this.backToMenu(),
+            { width: 320, height: 66, fontSize: 40 });
         this.input.keyboard.once('keydown-ESC', () => this.backToMenu());
     }
 

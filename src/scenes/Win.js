@@ -1,4 +1,5 @@
 import { GAME_WIDTH } from '../main.js';
+import { addButton } from '../ui.js';
 
 // shown after the final level is cleared
 export class Win extends Phaser.Scene {
@@ -18,26 +19,13 @@ export class Win extends Phaser.Scene {
             fontSize: '54px', color: '#ffffff'
         }).setOrigin(0.5);
 
-        this.addButton(414, 'PLAY AGAIN', () => {
+        addButton(this, GAME_WIDTH / 2, 414, 'PLAY AGAIN', () => {
             this.registry.set('showMainMenu', false);
             this.scene.start('Start');
         });
-        this.addButton(582, 'MAIN MENU', () => {
+        addButton(this, GAME_WIDTH / 2, 582, 'MAIN MENU', () => {
             this.registry.set('showMainMenu', true);
             this.scene.start('Start');
         });
-    }
-
-    addButton(y, label, callback) {
-        const button = this.add.rectangle(GAME_WIDTH / 2, y, 768, 120, 0xffffff, 0)
-            .setStrokeStyle(2, 0xffffff)
-            .setInteractive({ useHandCursor: true });
-        this.add.text(GAME_WIDTH / 2, y, label, {
-            fontFamily: 'Arial, sans-serif', fontStyle: 'bold',
-            fontSize: '60px', color: '#ffffff'
-        }).setOrigin(0.5);
-        button.on('pointerdown', callback);
-        button.on('pointerover', () => button.setFillStyle(0xffffff, 0.15));
-        button.on('pointerout', () => button.setFillStyle(0xffffff, 0));
     }
 }

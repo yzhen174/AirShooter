@@ -40,6 +40,12 @@ export const LEVELS = [
         enemies: { base: 6, sprinter: 4, tanker: 1.5, armorer: 2 },
         // the wave each enemy type first appears (types not listed appear from wave 1)
         enemyStartWave: { tanker: 3, armorer: 3 },
+        // Trader NPC visits: beforeWave is the wave it appears before (here:
+        // after wave 2 is cleared). minScore is the score needed for each tier's
+        // card; tiers not listed aren't offered on that visit.
+        traderVisits: [
+            { beforeWave: 3, minScore: { common: 0, rare: 140 } },
+        ],
         enemyHealthMult: 1,
         enemySpeedMult: 1,
         enemyFireDelay: [1200, 2200], // ms between an enemy's shots (min, max)
@@ -53,6 +59,10 @@ export const LEVELS = [
         waves: 5,
         // no Tankers or Armorers here: the darkness is the challenge
         enemies: { base: 5, sprinter: 5 },
+        // the Trader greets the player as the level begins
+        traderVisits: [
+            { beforeWave: 1, minScore: { common: 300, rare: 500, epic: 700 } },
+        ],
         enemyHealthMult: 1.5,
         enemySpeedMult: 1.2,
         enemyFireDelay: [900, 1800],
