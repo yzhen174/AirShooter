@@ -1,0 +1,76 @@
+import { GAME_WIDTH } from '../main.js';
+import { addButton } from '../ui.js';
+
+const HEADER_STYLE = { fontFamily: 'Arial, sans-serif', fontStyle: 'bold', fontSize: '30px', color: '#00ffff' };
+const BODY_STYLE = { fontFamily: 'Arial, sans-serif', fontSize: '22px', color: '#ffffff', lineSpacing: 8 };
+
+// Instructions screen, opened from the main menu.
+// Uses textures loaded by the Start scene.
+export class HowToPlay extends Phaser.Scene {
+    constructor() {
+        super('HowToPlay');
+    }
+
+    create() {
+        this.add.image(640, 360, 'space-bg').setDisplaySize(1280, 720);
+        // dark panel so the text is readable over the background
+        this.add.rectangle(640, 360, 1220, 680, 0x000000, 0.6);
+
+        this.add.text(GAME_WIDTH / 2, 60, 'HOW TO PLAY', {
+            fontFamily: 'Arial, sans-serif', fontStyle: 'bold', fontSize: '52px', color: '#ffffff'
+        }).setOrigin(0.5);
+
+        // left column: controls, goal, leveling
+        const left = 70;
+        this.add.text(left, 115, 'CONTROLS', HEADER_STYLE);
+        this.add.text(left, 155,
+            'Move:  W A S D  or  Arrow keys\n' +
+            'Shoot:  hold SPACE', BODY_STYLE);
+
+        this.add.text(left, 245, 'GOAL', HEADER_STYLE);
+        this.add.text(left, 285,
+            'Clear every wave in both levels.\n' +
+            'Enemy lasers and crashing into enemies\n' +
+            'cost a heart. Lose all 3 and it\'s game over.\n' +
+            'Level 2 is dark: you only see near your ship.', BODY_STYLE);
+
+        this.add.text(left, 440, 'LEVELING UP', HEADER_STYLE);
+        this.add.text(left, 480,
+            'Points earn XP. Each level-up alternates\n' +
+            'between +1 Damage and +1 Bullet.', BODY_STYLE);
+
+        // right column: enemies (with their sprites) and power-ups
+        const right = 680;
+        this.add.text(right, 115, 'ENEMIES', HEADER_STYLE);
+        const enemies = [
+            ['enemy', 'Base: flies straight down'],
+            ['enemy-fast', 'Sprinter: fast, zigzags'],
+            ['enemy-tanker', 'Tanker: hovers, fires 3 lasers at once'],
+            ['enemy-armorer', 'Armorer: hunts you, break its armor first'],
+        ];
+        enemies.forEach(([texture, description], i) => {
+            const y = 180 + i * 52;
+            const icon = this.add.image(right + 22, y, texture);
+            icon.setScale(40 / icon.height);
+            this.add.text(right + 60, y, description, BODY_STYLE).setOrigin(0, 0.5);
+        });
+
+        this.add.text(right, 400, 'POWER-UPS', HEADER_STYLE);
+        this.add.text(right, 440,
+            'Enemies sometimes drop yellow power-ups.\n' +
+            'Fly into one to collect it:\n' +
+            '  Shield: blocks 3 hits\n' +
+            '  Speed up: shoot faster for 4s\n' +
+            '  2x Damage: double damage for 4s\n' +
+            '  Immune: can\'t be hurt for 2s', BODY_STYLE);
+
+        addButton(this, GAME_WIDTH / 2, 650, 'BACK', () => this.backToMenu(),
+            { width: 360, height: 80, fontSize: 44 });
+        this.input.keyboard.once('keydown-ESC', () => this.backToMenu());
+    }
+
+    backToMenu() {
+        this.registry.set('showMainMenu', true);
+        this.scene.start('Start');
+    }
+}

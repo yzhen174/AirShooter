@@ -63,6 +63,20 @@ export class Effects {
         this.scene.cameras.main.shake(70, 0.002);
     }
 
+    // a hit bounced off an enemy's armor: blue "clink" sparks, no damage number
+    armorHit(enemy) {
+        this.flashWhite(enemy);
+        this.sparks.explode(6, enemy.x, enemy.y + enemy.displayHeight / 2);
+        this.floatingText(enemy.x, enemy.y - 20, 'ARMOR', '#66ccff', 18);
+    }
+
+    // an enemy's armor was destroyed
+    armorBroken(enemy) {
+        this.ring(enemy.x, enemy.y, 0x66ccff, 30, 2.5, 400);
+        this.sparks.explode(14, enemy.x, enemy.y);
+        this.floatingText(enemy.x, enemy.y - 40, 'ARMOR BROKEN!', '#ff7777', 22);
+    }
+
     // the player lost health
     playerHurt() {
         const scene = this.scene;
@@ -93,10 +107,17 @@ export class Effects {
 
     // --- building blocks ---
 
+    // flash solid white for a moment, then return to the sprite's normal
+    // color (sprite.baseTint if it has one, e.g. a red broken Armorer)
     flashWhite(sprite) {
         sprite.setTintFill(0xffffff);
         this.scene.time.delayedCall(60, () => {
-            if (sprite.active) sprite.clearTint();
+            if (!sprite.active) return;
+            if (sprite.baseTint !== undefined) {
+                sprite.setTint(sprite.baseTint);
+            } else {
+                sprite.clearTint();
+            }
         });
     }
 

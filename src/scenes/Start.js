@@ -22,6 +22,8 @@ export class Start extends Phaser.Scene {
         this.load.image('laser', 'assets/laser.png');
         this.load.image('enemy', 'assets/enemy.png');
         this.load.image('enemy-fast', 'assets/enemy-fast.png');
+        this.load.image('enemy-tanker', 'assets/enemy-tanker.png');
+        this.load.image('enemy-armorer', 'assets/enemy-armorer.png');
         this.load.image('enemy-laser', 'assets/enemy-laser.png');
         this.load.image('explosion', 'assets/explosion.png');
         this.load.audio('shoot', 'assets/shoot.ogg');
@@ -160,7 +162,8 @@ export class Start extends Phaser.Scene {
             640, 300, '', {
             fontSize: '48px',
             color: '#00ffff',
-            fontStyle: 'bold'
+            fontStyle: 'bold',
+            align: 'center'
         }
         ).setOrigin(0.5);
 
@@ -332,19 +335,7 @@ export class Start extends Phaser.Scene {
 
             // each enemy fire at intervals
             if (time >= enemy.nextShot) {
-                const bullet = this.add.image(
-                    enemy.x,
-                    enemy.y + enemy.displayHeight / 2,
-                    'enemy-laser'
-                );
-
-                // point the laser downward
-                bullet.setRotation(Math.PI);
-                bullet.setScale(0.8);
-                // drawn above the darkness layer so shots stay visible
-                bullet.setDepth(9);
-
-                this.enemyBullets.push(bullet);
+                this.enemyShoot(enemy);
 
                 // enemy's next shot
                 const [minDelay, maxDelay] = this.levelConfig.enemyFireDelay;
@@ -353,7 +344,7 @@ export class Start extends Phaser.Scene {
 
             // remove enemies that leave the bottom
             if (enemy.y > 760) {
-                enemy.destroy();
+                this.destroyEnemy(enemy);
                 this.enemies.splice(i, 1);
             }
         }
@@ -376,6 +367,13 @@ export class Start extends Phaser.Scene {
                     // destroy both objects
                     laser.destroy();
                     this.lasers.splice(i, 1);
+
+                    // armored enemies lose armor instead of health
+                    if (enemy.armor > 0) {
+                        this.hitArmor(enemy);
+                        break;
+                    }
+
                     enemy.health -= laser.damage;
                     if (enemy.health > 0) {
                         this.fx.enemyHit(enemy, laser.damage);
@@ -399,7 +397,7 @@ export class Start extends Phaser.Scene {
                         duration: 300,
                         onComplete: () => explosion.destroy()
                     });
-                    enemy.destroy();
+                    this.destroyEnemy(enemy);
                     this.sound.play('explosion-sound', { volume: 0.5 });
 
                     // remove them from their arrays
@@ -423,10 +421,11 @@ export class Start extends Phaser.Scene {
         for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
             const bullet = this.enemyBullets[i];
 
-            bullet.y += this.enemyBulletSpeed * dt;
+            bullet.x += bullet.vx * dt;
+            bullet.y += bullet.vy * dt;
 
             // remove bullets that leave the screen
-            if (bullet.y > 760) {
+            if (bullet.y > 760 || bullet.x < -50 || bullet.x > 1330) {
                 bullet.destroy();
                 this.enemyBullets.splice(i, 1);
                 continue;
@@ -492,7 +491,16 @@ export class Start extends Phaser.Scene {
 
             this.waveText.setText('Wave: ' + this.wave + ' / ' + this.levelConfig.waves);
 
-            this.waveAnnouncement.setText('WAVE ' + this.wave);
+            // warn the player when new enemy types start appearing this wave
+            const startWaves = this.levelConfig.enemyStartWave || {};
+            const newEnemies = Object.keys(startWaves)
+                .filter(type => startWaves[type] === this.wave)
+                .map(type => ENEMY_TYPES[type].name.toUpperCase());
+            let announcement = 'WAVE ' + this.wave;
+            if (newEnemies.length > 0) {
+                announcement += '\nNEW ENEMIES: ' + newEnemies.join(', ');
+            }
+            this.waveAnnouncement.setText(announcement);
             this.waveAnnouncement.setAlpha(1);
 
             this.tweens.killTweensOf(this.waveAnnouncement);
@@ -608,15 +616,19 @@ export class Start extends Phaser.Scene {
 
     // pick an enemy type using the level's spawn weights,
     // e.g. { base: 6, sprinter: 4 } gives a 60% / 40% split
+    // (types listed in the level's enemyStartWave only appear from that wave on)
     pickEnemyType() {
-        const weights = this.levelConfig.enemies;
-        const total = Object.values(weights).reduce((sum, w) => sum + w, 0);
+        const startWaves = this.levelConfig.enemyStartWave || {};
+        const available = Object.entries(this.levelConfig.enemies)
+            .filter(([type]) => this.wave >= (startWaves[type] || 1));
+
+        const total = available.reduce((sum, [, weight]) => sum + weight, 0);
         let roll = Math.random() * total;
-        for (const [type, weight] of Object.entries(weights)) {
+        for (const [type, weight] of available) {
             roll -= weight;
             if (roll < 0) return type;
         }
-        return Object.keys(weights)[0];
+        return available[0][0];
     }
 
     spawnEnemy() {
@@ -624,17 +636,34 @@ export class Start extends Phaser.Scene {
         const stats = ENEMY_TYPES[enemyType];
 
         const enemy = this.add.image(
-            Phaser.Math.Between(50, 1230),
+            Phaser.Math.Between(80, 1200),
             -40,
             stats.texture
         );
 
-        enemy.setScale(0.7);
+        enemy.setScale(stats.scale);
         enemy.enemyType = enemyType;
         enemy.path = stats.path;
+        enemy.shot = stats.shot;
         enemy.points = stats.points;
         enemy.health = Math.ceil(stats.health * this.levelConfig.enemyHealthMult);
         enemy.speed = stats.speed;
+        enemy.speedBoost = 1;
+
+        // hover path: the height where this enemy stops, and its strafe direction
+        if (enemy.path === 'hover') {
+            enemy.hoverY = Phaser.Math.Between(130, 240);
+            enemy.strafeDir = Phaser.Math.RND.sign();
+        }
+
+        // armor: absorbs hits before health is touched, shown by a bar above the enemy
+        enemy.armor = stats.armor || 0;
+        enemy.maxArmor = enemy.armor;
+        if (enemy.armor > 0) {
+            enemy.armorBar = this.add.rectangle(enemy.x, enemy.y, 50, 6, 0x66ccff)
+                .setStrokeStyle(1, 0xffffff)
+                .setDepth(9);
+        }
 
         enemy.nextShot = this.time.now + Phaser.Math.Between(800, 1800);
         this.enemies.push(enemy);
@@ -642,12 +671,86 @@ export class Start extends Phaser.Scene {
 
     // move one enemy according to its path type
     moveEnemy(enemy, time, dt, speedMultiplier) {
-        enemy.y += enemy.speed * speedMultiplier * dt;
+        const speed = enemy.speed * speedMultiplier * enemy.speedBoost;
 
-        if (enemy.path === 'zigzag') {
+        if (enemy.path === 'straight') {
+            enemy.y += speed * dt;
+
+        } else if (enemy.path === 'zigzag') {
+            enemy.y += speed * dt;
             enemy.x += Math.sin(time / 150) * 180 * speedMultiplier * dt;
-            enemy.x = Phaser.Math.Clamp(enemy.x, 30, 1250);
+
+        } else if (enemy.path === 'hover') {
+            // fly down to hoverY, then strafe left and right, bouncing off the edges
+            if (enemy.y < enemy.hoverY) {
+                enemy.y += speed * dt;
+            } else {
+                enemy.x += enemy.strafeDir * 90 * speedMultiplier * dt;
+                if (enemy.x < 80 || enemy.x > 1200) {
+                    enemy.strafeDir *= -1;
+                }
+            }
+
+        } else if (enemy.path === 'hunter') {
+            // drift down while steering toward the player's x position
+            enemy.y += speed * dt;
+            const maxSteer = 110 * speedMultiplier * enemy.speedBoost * dt;
+            enemy.x += Phaser.Math.Clamp(this.player.x - enemy.x, -maxSteer, maxSteer);
         }
+
+        enemy.x = Phaser.Math.Clamp(enemy.x, 30, 1250);
+
+        if (enemy.armorBar) {
+            enemy.armorBar.setPosition(enemy.x, enemy.y - enemy.displayHeight / 2 - 10);
+        }
+    }
+
+    // fire one laser straight down, or three in a fan for 'spread' enemies
+    enemyShoot(enemy) {
+        const angles = enemy.shot === 'spread' ? [-0.3, 0, 0.3] : [0];
+
+        for (const angle of angles) {
+            const bullet = this.add.image(
+                enemy.x,
+                enemy.y + enemy.displayHeight / 2,
+                'enemy-laser'
+            );
+
+            // velocity: angle 0 is straight down, positive angles lean right
+            bullet.vx = Math.sin(angle) * this.enemyBulletSpeed;
+            bullet.vy = Math.cos(angle) * this.enemyBulletSpeed;
+
+            // the sprite points up, so rotate it to face its direction of travel
+            bullet.setRotation(Math.PI - angle);
+            bullet.setScale(0.8);
+            // drawn above the darkness layer so shots stay visible
+            bullet.setDepth(9);
+
+            this.enemyBullets.push(bullet);
+        }
+    }
+
+    // a laser hit an armored enemy: remove one armor point instead of health
+    hitArmor(enemy) {
+        enemy.armor--;
+        enemy.armorBar.setScale(enemy.armor / enemy.maxArmor, 1);
+        this.fx.armorHit(enemy);
+
+        if (enemy.armor === 0) {
+            // armor broken: the enemy turns red and gets faster
+            enemy.armorBar.destroy();
+            enemy.armorBar = null;
+            enemy.baseTint = 0xff7777;
+            enemy.setTint(enemy.baseTint);
+            enemy.speedBoost = 1.6;
+            this.fx.armorBroken(enemy);
+        }
+    }
+
+    // destroy an enemy along with anything attached to it
+    destroyEnemy(enemy) {
+        if (enemy.armorBar) enemy.armorBar.destroy();
+        enemy.destroy();
     }
 
     // called when the last wave of a level is cleared
