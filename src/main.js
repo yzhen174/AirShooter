@@ -1,6 +1,7 @@
 import { Start } from './scenes/Start.js';
 import { GameOver } from './scenes/GameOver.js';
 import { NextLvl } from './scenes/nextlvl.js';
+import { Win } from './scenes/Win.js';
 
 export const GAME_WIDTH = 1280;
 export const GAME_HEIGHT = 720;
@@ -15,7 +16,7 @@ const config = {
     backgroundColor: '#000000',
     pixelArt: false,
     scene: [
-        Start, GameOver, NextLvl
+        Start, GameOver, NextLvl, Win
     ],
     scale: {
         mode: Phaser.Scale.FIT,

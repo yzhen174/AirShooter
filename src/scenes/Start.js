@@ -1,3 +1,14 @@
+import { LEVELS, ENEMY_TYPES } from '../levels.js';
+import { Effects } from '../effects.js';
+
+const MAX_HEALTH = 3;
+
+// registry keys that carry a run's progress from one level to the next
+const RUN_KEYS = ['stage', 'wave', 'score', 'playerLevel', 'damage', 'bulletCount', 'health'];
+
+// radius of the visible circle around the player on darkness levels
+const LIGHT_RADIUS = 220;
+
 export class Start extends Phaser.Scene {
 
     constructor() {
@@ -5,8 +16,8 @@ export class Start extends Phaser.Scene {
     }
 
     preload() {
-        this.load.image('background', 'assets/bg.png');
         this.load.image('space-bg', 'assets/space.png');
+        this.load.image('stars-tile', 'assets/space-bg.png');
         this.load.image('player', 'assets/player.png');
         this.load.image('laser', 'assets/laser.png');
         this.load.image('enemy', 'assets/enemy.png');
@@ -15,11 +26,16 @@ export class Start extends Phaser.Scene {
         this.load.image('explosion', 'assets/explosion.png');
         this.load.audio('shoot', 'assets/shoot.ogg');
         this.load.audio('explosion-sound', 'assets/explosion.ogg');
+        this.load.audio('lose-health', 'assets/lose-health.ogg');
+        this.load.audio('level-up', 'assets/level-up.ogg');
     }
 
     create() {
         this.gameOver= false;
         this.inGame = false;
+        // Phaser reuses this scene object on restart, so clear anything
+        // left over from the previous run (its game objects were destroyed)
+        this.darkness = null;
 
         if (this.registry.get('showMainMenu') !== false) {
             this.showMainMenu();
@@ -28,12 +44,32 @@ export class Start extends Phaser.Scene {
 
         this.inGame = true;
 
+        // which level we're on (1-based) and its settings from levels.js
+        this.stage = this.registry.get('stage') || 1;
+        this.levelConfig = LEVELS[this.stage - 1];
+
         // background
-        this.add.image(640, 360, 'space-bg').setDisplaySize(1280, 720);
+        const bg = this.levelConfig.background;
+        if (bg.tiled) {
+            this.background = this.add.tileSprite(640, 360, 1280, 720, bg.key);
+            if (bg.tint) this.background.setTint(bg.tint);
+        } else {
+            this.background = this.add.image(640, 360, bg.key).setDisplaySize(1280, 720);
+        }
 
         // player
         this.player = this.add.image(640, 620, 'player')
             .setScale(0.7);
+
+        // visual effects (see effects.js)
+        this.fx = new Effects(this);
+
+        // bubble shown around the player while the Shield power-up is active
+        this.shieldRing = this.add.circle(this.player.x, this.player.y, 52)
+            .setStrokeStyle(3, 0x66ccff)
+            .setFillStyle(0x66ccff, 0.12)
+            .setDepth(9)
+            .setVisible(false);
 
         // keyboard input
         this.cursors = this.input.keyboard.createCursorKeys();
@@ -68,24 +104,34 @@ export class Start extends Phaser.Scene {
             fontSize: '28px',
             color: '#ffffff',
             fontStyle: 'bold'
-        });
+        }).setDepth(10);
+
+        this.levelText = this.add.text(1260, 20,
+            'Level ' + this.stage + ': ' + this.levelConfig.name, {
+            fontSize: '24px',
+            color: '#ffffff',
+            fontStyle: 'bold'
+        }).setOrigin(1, 0).setDepth(10);
 
         this.lastShotTime = 0;
         this.shootCooldown = 250; // milliseconds
 
         // player health
-        this.health = this.registry.get('health') ?? 3;
+        this.health = this.registry.get('health') ?? MAX_HEALTH;
 
-        this.healthText = this.add.text(20, 55, 'Health: ' + this.health, {
-            fontSize: '24px',
-            color: '#ff6666',
-            fontStyle: 'bold'
-        });
+        // one heart icon per point of health; lost hearts are greyed out
+        this.hearts = [];
+        for (let i = 0; i < MAX_HEALTH; i++) {
+            const heart = this.add.image(36 + i * 40, 72, 'heart').setDepth(10);
+            this.hearts.push(heart);
+        }
+        this.updateHearts();
 
-        this.waveText = this.add.text(20, 90, 'Wave: ' + (this.registry.get('wave') || 1), {
+        this.waveText = this.add.text(20, 98,
+            'Wave: ' + (this.registry.get('wave') || 1) + ' / ' + this.levelConfig.waves, {
             fontSize: '24px',
             color: '#ffffff'
-        });
+        }).setDepth(10);
 
         // projectiles fired by enemies
         this.enemyBullets = [];
@@ -120,15 +166,27 @@ export class Start extends Phaser.Scene {
 
         this.waveAnnouncement.setDepth(10);
 
-        this.level = this.registry.get('level') || 1;
+        // show the level name when it starts
+        this.waveAnnouncement.setText(
+            'LEVEL ' + this.stage + ': ' + this.levelConfig.name.toUpperCase()
+        );
+        this.tweens.add({
+            targets: this.waveAnnouncement,
+            alpha: 0,
+            duration: 1500,
+            delay: 1500
+        });
+        this.nextEnemySpawn = this.time.now + 2500;
+
+        // player's XP level (separate from this.stage, which is the map)
+        this.playerLevel = this.registry.get('playerLevel') || 1;
         this.damage = this.registry.get('damage') || 1;
         this.bulletCount = this.registry.get('bulletCount') || 1;
-        this.registry.remove('wave');
-        this.registry.remove('score');
-        this.registry.remove('level');
-        this.registry.remove('damage');
-        this.registry.remove('bulletCount');
-        this.registry.remove('health');
+        RUN_KEYS.forEach(key => this.registry.remove(key));
+
+        if (this.levelConfig.hazard === 'darkness') {
+            this.createDarkness();
+        }
         this.shield = 0;
         this.speedUntil = 0;
         this.damageUntil = 0;
@@ -136,7 +194,7 @@ export class Start extends Phaser.Scene {
         this.powerups = [];
         this.effectMessage = this.add.text(640, 65, '', {
             fontSize: '24px', color: '#ffffff'
-        }).setOrigin(0.5).setVisible(false);
+        }).setOrigin(0.5).setVisible(false).setDepth(10);
         this.effectTimer = null;
 
         
@@ -173,6 +231,8 @@ export class Start extends Phaser.Scene {
     }).setOrigin(0.5);
 
     this.addButton(390, 'START GAME', () => {
+        // a new game always starts fresh from level 1
+        RUN_KEYS.forEach(key => this.registry.remove(key));
         this.registry.set('showMainMenu', false);
         this.scene.restart();
     });
@@ -209,6 +269,22 @@ export class Start extends Phaser.Scene {
 
         this.updatePowerups(time, dt);
 
+        // power-up visuals: shield bubble follows the player,
+        // and the ship glows gold while Immune is active
+        this.shieldRing.setPosition(this.player.x, this.player.y);
+        this.shieldRing.setVisible(this.shield > 0);
+        this.player.setTint(time < this.immuneUntil ? 0xffe066 : 0xffffff);
+
+        // slowly scroll tiled backgrounds so it feels like flying forward
+        if (this.levelConfig.background.tiled) {
+            this.background.tilePositionY -= 40 * dt;
+        }
+
+        // keep the light circle centered on the player
+        if (this.darkness) {
+            this.updateDarkness();
+        }
+
         // shoot while holding spacebar
         if (
             this.spaceKey.isDown &&
@@ -242,16 +318,16 @@ export class Start extends Phaser.Scene {
         }
 
         // move enemies
-        const waveSpeedMultiplier = 1 + (this.wave - 1) * 0.1;
+        const waveSpeedMultiplier =
+            (1 + (this.wave - 1) * 0.1) * this.levelConfig.enemySpeedMult;
         for (let i = this.enemies.length - 1; i >= 0; i--) {
             const enemy = this.enemies[i];
 
-            enemy.y += enemy.speed * waveSpeedMultiplier * dt;
+            this.moveEnemy(enemy, time, dt, waveSpeedMultiplier);
 
-            // zigzag movement for the fast enemy
-            if (enemy.type === 'fast') {
-                enemy.x += Math.sin(time / 150) * 180 * waveSpeedMultiplier * dt;
-                enemy.x = Phaser.Math.Clamp(enemy.x, 30, 1250);
+            // in darkness, enemies outside the light circle are invisible
+            if (this.darkness) {
+                enemy.setAlpha(this.lightLevelAt(enemy.x, enemy.y));
             }
 
             // each enemy fire at intervals
@@ -265,11 +341,14 @@ export class Start extends Phaser.Scene {
                 // point the laser downward
                 bullet.setRotation(Math.PI);
                 bullet.setScale(0.8);
+                // drawn above the darkness layer so shots stay visible
+                bullet.setDepth(9);
 
                 this.enemyBullets.push(bullet);
 
                 // enemy's next shot
-                enemy.nextShot = time + Phaser.Math.Between(1200, 2200);
+                const [minDelay, maxDelay] = this.levelConfig.enemyFireDelay;
+                enemy.nextShot = time + Phaser.Math.Between(minDelay, maxDelay);
             }
 
             // remove enemies that leave the bottom
@@ -298,7 +377,11 @@ export class Start extends Phaser.Scene {
                     laser.destroy();
                     this.lasers.splice(i, 1);
                     enemy.health -= laser.damage;
-                    if (enemy.health > 0) break;
+                    if (enemy.health > 0) {
+                        this.fx.enemyHit(enemy, laser.damage);
+                        break;
+                    }
+                    this.fx.enemyKilled(enemy, enemy.points);
                     this.spawnPowerup(enemy);
                     const explosion = this.add.image(
                         enemy.x,
@@ -323,11 +406,7 @@ export class Start extends Phaser.Scene {
                     this.enemies.splice(j, 1);
 
                     // award points
-                    if (enemy.type === 'fast') {
-                        this.score += 20;
-                    } else {
-                        this.score += 10;
-                    }
+                    this.score += enemy.points;
 
                     // update the score display
                     this.scoreText.setText('Score: ' + this.score);
@@ -367,10 +446,13 @@ export class Start extends Phaser.Scene {
                 if (time < this.immuneUntil) continue;
                 if (this.shield > 0) {
                     this.shield--;
+                    this.fx.shieldBlock(this.player);
                     continue;
                 }
                 this.health--;
-                this.healthText.setText('Health: ' + this.health);
+                this.updateHearts(true);
+                this.sound.play('lose-health', { volume: 0.6 });
+                this.fx.playerHurt();
                 this.lastPlayerHit = time;
                 this.tweens.killTweensOf(this.player);
 
@@ -400,21 +482,15 @@ export class Start extends Phaser.Scene {
             this.enemiesSpawned >= this.enemiesToSpawn &&
             this.enemies.length === 0
         ) {
-            if (this.wave % 3 === 0) {
-                this.registry.set('wave', this.wave + 1);
-                this.registry.set('score', this.score);
-                this.registry.set('level', this.level);
-                this.registry.set('damage', this.damage);
-                this.registry.set('bulletCount', this.bulletCount);
-                this.registry.set('health', this.health);
-                this.scene.start('NextLvl');
+            if (this.wave >= this.levelConfig.waves) {
+                this.completeLevel();
                 return;
             }
             this.wave++;
             this.enemiesToSpawn += 2;
             this.enemiesSpawned = 0;
 
-            this.waveText.setText('Wave: ' + this.wave);
+            this.waveText.setText('Wave: ' + this.wave + ' / ' + this.levelConfig.waves);
 
             this.waveAnnouncement.setText('WAVE ' + this.wave);
             this.waveAnnouncement.setAlpha(1);
@@ -433,8 +509,25 @@ export class Start extends Phaser.Scene {
 
     }
 
+    // show filled hearts for remaining health and faded ones for lost health;
+    // pass justLost = true to make the heart that was just lost shrink away
+    updateHearts(justLost = false) {
+        this.hearts.forEach((heart, i) => {
+            const filled = i < this.health;
+            heart.setTint(filled ? 0xff4d6d : 0x444444);
+            heart.setAlpha(filled ? 1 : 0.5);
+        });
+
+        if (justLost && this.hearts[this.health]) {
+            const lostHeart = this.hearts[this.health];
+            lostHeart.setScale(1.6);
+            this.tweens.add({ targets: lostHeart, scale: 1, duration: 300, ease: 'Back.Out' });
+        }
+    }
+
     showPowerupMessage(text) {
         this.effectMessage.setText(text).setVisible(true);
+        this.fx.pop(this.effectMessage);
         if (this.effectTimer) this.effectTimer.remove();
         this.effectTimer = this.time.delayedCall(2300, () => {
             this.effectMessage.setVisible(false);
@@ -486,9 +579,11 @@ export class Start extends Phaser.Scene {
     }
     threshold(level) {const n = level; return (n*(n+1)*(2*n+1)/6)*10;}
     checkLevelUp() {
-        while (this.score >= this.threshold(this.level)) {
-            this.level++;
-            if (this.level % 2 === 0) {
+        while (this.score >= this.threshold(this.playerLevel)) {
+            this.playerLevel++;
+            this.sound.play('level-up', { volume: 0.6 });
+            this.fx.levelUp(this.player);
+            if (this.playerLevel % 2 === 0) {
                 this.damage++;
                 this.showPowerupMessage('Level up: Damage +1');
             } else {
@@ -511,24 +606,112 @@ export class Start extends Phaser.Scene {
         }
     }
 
+    // pick an enemy type using the level's spawn weights,
+    // e.g. { base: 6, sprinter: 4 } gives a 60% / 40% split
+    pickEnemyType() {
+        const weights = this.levelConfig.enemies;
+        const total = Object.values(weights).reduce((sum, w) => sum + w, 0);
+        let roll = Math.random() * total;
+        for (const [type, weight] of Object.entries(weights)) {
+            roll -= weight;
+            if (roll < 0) return type;
+        }
+        return Object.keys(weights)[0];
+    }
+
     spawnEnemy() {
-        // choose an enemy type randomly
-        const isFast = Math.random() < 0.4;
-        const type = isFast ? 'fast' : 'normal';
-        const texture = isFast ? 'enemy-fast' : 'enemy';
+        const enemyType = this.pickEnemyType();
+        const stats = ENEMY_TYPES[enemyType];
 
         const enemy = this.add.image(
             Phaser.Math.Between(50, 1230),
             -40,
-            texture
+            stats.texture
         );
 
         enemy.setScale(0.7);
-        enemy.type = type;
-        enemy.health = isFast ? 2 : 1;
-        enemy.speed = isFast ? 180 : 100;
+        enemy.enemyType = enemyType;
+        enemy.path = stats.path;
+        enemy.points = stats.points;
+        enemy.health = Math.ceil(stats.health * this.levelConfig.enemyHealthMult);
+        enemy.speed = stats.speed;
 
         enemy.nextShot = this.time.now + Phaser.Math.Between(800, 1800);
         this.enemies.push(enemy);
+    }
+
+    // move one enemy according to its path type
+    moveEnemy(enemy, time, dt, speedMultiplier) {
+        enemy.y += enemy.speed * speedMultiplier * dt;
+
+        if (enemy.path === 'zigzag') {
+            enemy.x += Math.sin(time / 150) * 180 * speedMultiplier * dt;
+            enemy.x = Phaser.Math.Clamp(enemy.x, 30, 1250);
+        }
+    }
+
+    // called when the last wave of a level is cleared
+    completeLevel() {
+        const isLastLevel = this.stage >= LEVELS.length;
+
+        if (isLastLevel) {
+            // TODO: start the boss fight here once it exists
+            this.registry.set('finalScore', this.score);
+            this.scene.start('Win');
+            return;
+        }
+
+        // carry the player's progress into the next level
+        this.registry.set('stage', this.stage + 1);
+        this.registry.set('score', this.score);
+        this.registry.set('playerLevel', this.playerLevel);
+        this.registry.set('damage', this.damage);
+        this.registry.set('bulletCount', this.bulletCount);
+        this.registry.set('health', this.health);
+        this.scene.start('NextLvl');
+    }
+
+    // darkness hazard: a black layer over the level with a soft
+    // circle of light cut out around the player
+    createDarkness() {
+        // build the light texture once: a white circle that fades out at the edge
+        if (!this.textures.exists('light')) {
+            const size = LIGHT_RADIUS * 2;
+            const texture = this.textures.createCanvas('light', size, size);
+            const ctx = texture.getContext();
+            const gradient = ctx.createRadialGradient(
+                LIGHT_RADIUS, LIGHT_RADIUS, 0,
+                LIGHT_RADIUS, LIGHT_RADIUS, LIGHT_RADIUS
+            );
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(0.5, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, size, size);
+            texture.refresh();
+        }
+
+        // above the game objects (depth 5 explosions) but below the HUD (depth 10)
+        this.darkness = this.add.renderTexture(0, 0, 1280, 720)
+            .setOrigin(0)
+            .setDepth(8);
+    }
+
+    // how lit a point is: 1 near the player, fading to 0 at the light's edge
+    // (matches the light texture, which is solid out to 50% of its radius)
+    lightLevelAt(x, y) {
+        const distance = Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y);
+        const fadeStart = LIGHT_RADIUS * 0.5;
+        return Phaser.Math.Clamp(1 - (distance - fadeStart) / (LIGHT_RADIUS - fadeStart), 0, 1);
+    }
+
+    updateDarkness() {
+        this.darkness.clear();
+        this.darkness.fill(0x000000, 0.9);
+        this.darkness.erase(
+            'light',
+            this.player.x - LIGHT_RADIUS,
+            this.player.y - LIGHT_RADIUS
+        );
     }
 }
