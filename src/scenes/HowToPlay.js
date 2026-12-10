@@ -25,11 +25,11 @@ export class HowToPlay extends Phaser.Scene {
         this.add.text(left, 115, 'CONTROLS', HEADER_STYLE);
         this.add.text(left, 155,
             'Move:  W A S D  or  Arrow keys\n' +
-            'Shoot:  hold SPACE', BODY_STYLE);
+            'Shoot:  automatic, at the closest enemy', BODY_STYLE);
 
         this.add.text(left, 245, 'GOAL', HEADER_STYLE);
         this.add.text(left, 285,
-            'Clear every wave in both levels.\n' +
+            'Clear both levels and destroy the boss.\n' +
             'Enemy lasers and crashing into enemies\n' +
             'cost a heart. Lose all 3 and it\'s game over.\n' +
             'Level 2 is dark: you only see near your ship.', BODY_STYLE);
@@ -45,10 +45,10 @@ export class HowToPlay extends Phaser.Scene {
         const right = 680;
         this.add.text(right, 115, 'ENEMIES', HEADER_STYLE);
         const enemies = [
-            ['enemy', 'Base: flies straight down'],
-            ['enemy-fast', 'Sprinter: fast, zigzags'],
-            ['enemy-tanker', 'Tanker: hovers, fires 3 lasers at once'],
-            ['enemy-armorer', 'Armorer: hunts you, break its armor first'],
+            ['enemy', 'Base: flies straight at you'],
+            ['enemy-fast', 'Sprinter: fast, swerves as it closes in'],
+            ['enemy-tanker', 'Tanker: circles you, fires 3 lasers'],
+            ['enemy-armorer', 'Armorer: armored, dashes along a red line'],
         ];
         enemies.forEach(([texture, description], i) => {
             const y = 180 + i * 52;
@@ -60,7 +60,7 @@ export class HowToPlay extends Phaser.Scene {
         this.add.text(right, 400, 'POWER-UPS', HEADER_STYLE);
         this.add.text(right, 440,
             'Enemies sometimes drop yellow power-ups.\n' +
-            'Fly into one to collect it:\n' +
+            'Fly into one before it vanishes:\n' +
             '  Shield: blocks 3 hits\n' +
             '  Speed up: shoot faster for 4s\n' +
             '  2x Damage: double damage for 4s\n' +

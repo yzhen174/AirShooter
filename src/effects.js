@@ -26,6 +26,7 @@ export class Effects {
         // full-screen red layer that briefly fades in when the player is hurt
         this.hurtOverlay = scene.add.rectangle(640, 360, 1280, 720, 0xff0000)
             .setAlpha(0)
+            .setScrollFactor(0)
             .setDepth(FX_DEPTH);
     }
 
@@ -138,6 +139,7 @@ export class Effects {
             ease: 'Cubic.Out',
             onComplete: () => text.destroy()
         });
+        return text;
     }
 
     ring(x, y, color, radius, endScale, duration) {

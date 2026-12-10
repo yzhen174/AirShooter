@@ -1,5 +1,6 @@
 import { GAME_WIDTH } from '../main.js';
 import { addButton } from '../ui.js';
+import { showHighScoreLine } from '../highscore.js';
 
 export class GameOver extends Phaser.Scene {
     constructor() {
@@ -17,6 +18,7 @@ export class GameOver extends Phaser.Scene {
             fontFamily: 'Arial, sans-serif', fontStyle: 'bold',
             fontSize: '54px', color: '#ffffff'
         }).setOrigin(0.5);
+        showHighScoreLine(this, GAME_WIDTH / 2, 316, this.finalScore);
 
         addButton(this, GAME_WIDTH / 2, 414, 'RESTART', () => {
             this.registry.set('showMainMenu', false);
